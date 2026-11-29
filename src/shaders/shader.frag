@@ -3,13 +3,18 @@
 
 layout(location = 0) out vec4 outFragColor;
 
-// Set to 1 to visualize the ray/bounding-sphere intersection.
-// Set back to 0 for the actual probability cloud.
+// Set to 1 to visualize ray/bounding-sphere intersection.
 const int DEBUG_MODE = 0;
 
 const int MARCH_STEPS = 96;
 const float BOUND_RADIUS_IN_SCALES = 6.0;
 const float EPSILON = 1e-6;
+
+const float MAX_2P_DENSITY = 0.54134113;
+
+const float DENSITY_CUTOFF = 0.008;
+const float DENSITY_SOFTNESS = 0.055;
+const float DENSITY_POWER = 1.15;
 
 
 // ============================================================
@@ -18,7 +23,6 @@ const float EPSILON = 1e-6;
 
 layout(push_constant) uniform RaymarchData {
     mat4 inverseViewProjection;
-
     vec4 cameraPosition;
 
     // x = screen width
@@ -56,7 +60,6 @@ bool intersectSphere(
     float nearT = -b - root;
     float farT = -b + root;
 
-    // Camera can be inside or outside the volume.
     tEnter = max(nearT, 0.0);
     tExit = farT;
 
@@ -78,38 +81,54 @@ float orbitalDensity(
         return 0.0;
     }
 
-    // Dimensionless radial coordinate.
     float x = r / radialScale;
-
-    // Polar angle relative to the orbital Y axis.
     float cosTheta = position.y / r;
 
-    // Hydrogen-like 2p spatial probability density.
     float radialDensity = x * x * exp(-x);
-
-    float angularDensity =
-        cosTheta * cosTheta;
+    float angularDensity = cosTheta * cosTheta;
 
     return radialDensity * angularDensity;
 }
 
 
 // ============================================================
+// DENSITY GRADIENT
+// ============================================================
+
+vec3 orbitalDensityGradient(
+    vec3 position,
+    float radialScale
+) {
+    float r = length(position);
+
+    if (r < 0.00001) {
+        return vec3(0.0);
+    }
+
+    float y = position.y;
+    float exponential = exp(-r / radialScale);
+    float scaleSquared = radialScale * radialScale;
+
+    return (exponential / scaleSquared) * vec3(
+        -(position.x * y * y) / (radialScale * r),
+
+        2.0 * y -
+        (y * y * y) / (radialScale * r),
+
+        -(position.z * y * y) / (radialScale * r)
+    );
+}
+
+
+// ============================================================
 // DENSITY TO COLOUR
 // ============================================================
-const float MAX_2P_DENSITY = 0.54134113;
 
-vec3 getCloudColor(float density) {
-
-    // Normalize density into [0, 1].
-    float d = clamp(
-        density / MAX_2P_DENSITY,
-        0.0,
-        1.0
-    );
+vec3 getCloudColor(float normalizedDensity) {
+    float d = clamp(normalizedDensity, 0.0, 1.0);
 
     vec3 outerColor = vec3(
-        0.004, 0.012, 0.045
+        0.003, 0.012, 0.045
     );
 
     vec3 middleColor = vec3(
@@ -144,6 +163,71 @@ vec3 getCloudColor(float density) {
 
     return color;
 }
+
+
+// ============================================================
+// VOLUMETRIC LIGHTING
+// ============================================================
+
+vec3 shadeCloudSample(
+    vec3 position,
+    float radialScale,
+    float normalizedDensity,
+    vec3 rayDirection
+) {
+    vec3 gradient = orbitalDensityGradient(
+        position,
+        radialScale
+    );
+
+    float gradientLength = length(gradient);
+
+    vec3 normal;
+
+    if (gradientLength > 0.000001) {
+        normal = gradient / gradientLength;
+    }
+    else {
+        normal = vec3(
+            0.0,
+            position.y >= 0.0 ? 1.0 : -1.0,
+            0.0
+        );
+    }
+
+    vec3 lightDirection = normalize(
+        vec3(-0.45, 0.75, 0.5)
+    );
+
+    float diffuse = abs(
+        dot(normal, lightDirection)
+    );
+
+    float lighting = 0.3 + 0.7 * diffuse;
+
+    vec3 viewDirection = -rayDirection;
+
+    float viewAlignment = abs(
+        dot(normal, viewDirection)
+    );
+
+    float rim = pow(
+        1.0 - clamp(viewAlignment, 0.0, 1.0),
+        3.0
+    );
+
+    vec3 color = getCloudColor(normalizedDensity);
+
+    color *= lighting;
+
+    color += vec3(
+        0.025, 0.16, 0.4
+    ) * rim * 0.45;
+
+    return color;
+}
+
+
 // ============================================================
 // RAY MARCHING
 // ============================================================
@@ -152,17 +236,9 @@ vec4 rayMarch(
     vec3 rayOrigin,
     vec3 rayDirection
 ) {
-    float radialScale = max(
-        pc.params.z,
-        0.0001
-    );
+    float radialScale = max(pc.params.z, 0.0001);
+    float densityStrength = max(pc.params.w, 0.0);
 
-    float densityStrength = max(
-        pc.params.w,
-        0.0
-    );
-
-    // Bounding sphere containing the orbital.
     float boundRadius =
         radialScale * BOUND_RADIUS_IN_SCALES;
 
@@ -179,67 +255,71 @@ vec4 rayMarch(
         return vec4(0.0);
     }
 
-    // Distance between ray-marching samples.
-    float stepLength = (tExit - tEnter) / float(MARCH_STEPS);
+    float stepLength =
+        (tExit - tEnter) / float(MARCH_STEPS);
 
-    // Front-to-back accumulation.
     vec3 accumulatedColor = vec3(0.0);
-
     float accumulatedAlpha = 0.0;
 
     for (int i = 0; i < MARCH_STEPS; ++i) {
 
-        // Sample at the middle of each interval.
         float t = tEnter +
             (float(i) + 0.5) * stepLength;
 
         vec3 samplePosition =
             rayOrigin + rayDirection * t;
 
-        // Evaluate probability density.
         float density = orbitalDensity(
             samplePosition,
             radialScale
         );
 
-        // Suppress extremely faint density tails.
-        float densityFade = smoothstep(
-            0.001,
-            0.012,
-            density
+        float normalizedDensity = clamp(
+            density / MAX_2P_DENSITY,
+            0.0,
+            1.0
         );
 
-        density *= densityFade;
+        float densityFade = smoothstep(
+            DENSITY_CUTOFF,
+            DENSITY_CUTOFF + DENSITY_SOFTNESS,
+            normalizedDensity
+        );
 
-        if (density > 0.00001) {
+        float shapedDensity =
+            pow(normalizedDensity, DENSITY_POWER)
+            * densityFade;
 
-            // Beer-Lambert opacity integration.
+        float effectiveDensity =
+            MAX_2P_DENSITY * shapedDensity;
+
+        if (effectiveDensity > 0.00001) {
+
             float opticalDepth =
-                density *
+                effectiveDensity *
                 densityStrength *
                 (stepLength / radialScale);
 
             float sampleAlpha =
                 1.0 - exp(-opticalDepth);
 
-            // Remaining light transmission.
             float transmittance =
                 1.0 - accumulatedAlpha;
 
-            // Sample colour.
-            vec3 sampleColor =
-                getCloudColor(density);
+            vec3 sampleColor = shadeCloudSample(
+                samplePosition,
+                radialScale,
+                normalizedDensity,
+                rayDirection
+            );
 
-            // Accumulate colour.
             accumulatedColor +=
                 transmittance *
                 sampleAlpha *
                 sampleColor;
 
-            // Accumulate opacity.
             accumulatedAlpha +=
-                transmittance *
-                sampleAlpha;
+                transmittance * sampleAlpha;
         }
 
         // Early termination.
@@ -261,32 +341,21 @@ vec4 rayMarch(
 
 void main() {
 
-    // Screen coordinates -> Normalized Device Coordinates.
     vec2 screenSize = max(
         pc.params.xy,
         vec2(1.0)
     );
 
-    vec2 uv =
-        gl_FragCoord.xy / screenSize;
+    vec2 uv = gl_FragCoord.xy / screenSize;
 
-    vec2 ndc =
-        uv * 2.0 - 1.0;
+    vec2 ndc = uv * 2.0 - 1.0;
 
 
-    // --------------------------------------------------------
-    // RECONSTRUCT WORLD-SPACE CAMERA RAY
-    // --------------------------------------------------------
-
-    // Vulkan depth range is [0, 1].
-    // Reconstruct near and far points.
-
-    vec4 nearH =
-        pc.inverseViewProjection *
+    // Reconstruct near and far points in world space.
+    vec4 nearH = pc.inverseViewProjection *
         vec4(ndc, 0.0, 1.0);
 
-    vec4 farH =
-        pc.inverseViewProjection *
+    vec4 farH = pc.inverseViewProjection *
         vec4(ndc, 1.0, 1.0);
 
     if (
@@ -303,24 +372,17 @@ void main() {
         return;
     }
 
-    vec3 nearWorld =
-        nearH.xyz / nearH.w;
+    vec3 nearWorld = nearH.xyz / nearH.w;
+    vec3 farWorld = farH.xyz / farH.w;
 
-    vec3 farWorld =
-        farH.xyz / farH.w;
-
-    vec3 rayOrigin =
-        pc.cameraPosition.xyz;
+    vec3 rayOrigin = pc.cameraPosition.xyz;
 
     vec3 rayDirection = normalize(
         farWorld - nearWorld
     );
 
 
-    // --------------------------------------------------------
-    // DEBUG MODE
-    // --------------------------------------------------------
-
+    // Debug mode.
     float radialScale = max(
         pc.params.z,
         0.0001
@@ -350,28 +412,21 @@ void main() {
     }
 
 
-    // --------------------------------------------------------
-    // RAY MARCH THE ORBITAL
-    // --------------------------------------------------------
-
+    // Ray march the orbital.
     vec4 cloud = rayMarch(
         rayOrigin,
         rayDirection
     );
 
 
-    // --------------------------------------------------------
-    // BACKGROUND COMPOSITING
-    // --------------------------------------------------------
-
+    // Background.
     vec3 background = vec3(
         0.0015,
         0.003,
         0.009
     );
 
-    vec3 finalColor =
-        background + cloud.rgb;
+    vec3 finalColor = background + cloud.rgb;
 
     outFragColor = vec4(
         finalColor,

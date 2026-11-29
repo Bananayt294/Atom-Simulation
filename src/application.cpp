@@ -7,7 +7,7 @@
 #define VMA_IMPLEMENTATION
 #include <vma/vk_mem_alloc.h>
 #include <filesystem>
-#include <iostream>
+#include <iostream>	
 
 
 bool Application::initialize()
@@ -301,6 +301,21 @@ bool Application::initializeVulkan()
 		showError("Couldn't create the logical GPU device");
 		return false;
 	}
+	if (!createCompositeDescriptorSetLayout())
+	{
+		showError("Unable to create composite descriptor set layout");
+		return false;
+	}
+
+	if (!createHdrSampler())
+	{
+		showError("Unable to create HDR sampler");
+		return false;
+	}
+
+	if (!checkHDRFormatSupport()) {
+		return false;
+	}
 
 	if (!initializeVMA())
 	{
@@ -311,6 +326,14 @@ bool Application::initializeVulkan()
 	if (!createSwapchain(width, height))
 	{
 		showError("Unable to create swapchain");
+		return false;
+	}
+
+	if (!createCompositeDescriptorPool()) {
+		return false;
+	}
+
+	if (!createCompositeDescriptorSets()) {
 		return false;
 	}
 
@@ -559,12 +582,167 @@ bool Application::createDevice(VkPhysicalDevice physicalDevice)
 	return true;
 }
 
+bool Application::checkHDRFormatSupport() {
+	VkFormatProperties formatProperties;
+	vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT,&formatProperties);
+	VkFormatFeatureFlagBits2 RequiredFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+	if (formatProperties.optimalTilingFeatures && RequiredFeatures != RequiredFeatures) {
+		showError("This Device does NOT support the requiredFeatures for HDR");
+		return false;
+	}
+	return true;
+}
+
+void Application::destroyHdrTargets()
+{
+	for (FrameResources& res : frameResources)
+	{
+		// 1. Destroy the image view first.
+		if (res.hdrImageView != VK_NULL_HANDLE)
+		{
+			vkDestroyImageView(
+				device,
+				res.hdrImageView,
+				nullptr
+			);
+
+			res.hdrImageView = VK_NULL_HANDLE;
+		}
+
+		// 2. Destroy the image and its allocated memory.
+		if (res.hdrImage != VK_NULL_HANDLE &&
+			res.hdrAllocation != VK_NULL_HANDLE)
+		{
+			vmaDestroyImage(
+				vmaAllocator,
+				res.hdrImage,
+				res.hdrAllocation
+			);
+
+			res.hdrImage = VK_NULL_HANDLE;
+			res.hdrAllocation = VK_NULL_HANDLE;
+		}
+	}
+}
+
+bool Application::createHdrTarget(FrameResources& res)
+{
+	// ========================================================
+	// 1. DESCRIBE THE IMAGE
+	// ========================================================
+
+	VkImageCreateInfo imageInfo{};
+
+	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+	imageInfo.extent = {
+		swapchainWidth,
+		swapchainHeight,
+		1
+	};
+
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = 1;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+
+	imageInfo.usage =
+		VK_IMAGE_USAGE_SAMPLED_BIT |
+		VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+
+	imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+
+	// ========================================================
+	// 2. DESCRIBE MEMORY ALLOCATION
+	// ========================================================
+
+	VmaAllocationCreateInfo allocInfo{};
+
+	allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+
+
+	// ========================================================
+	// 3. CREATE IMAGE AND ALLOCATE MEMORY
+	// ========================================================
+
+	VkResult result = vmaCreateImage(
+		vmaAllocator,
+		&imageInfo,
+		&allocInfo,
+		&res.hdrImage,
+		&res.hdrAllocation,
+		nullptr
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create HDR image");
+		return false;
+	}
+
+
+	// ========================================================
+	// 4. CREATE IMAGE VIEW
+	// ========================================================
+
+	VkImageViewCreateInfo imageViewInfo{};
+
+	imageViewInfo.sType =
+		VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+
+	imageViewInfo.image = res.hdrImage;
+	imageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	imageViewInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+	imageViewInfo.subresourceRange.aspectMask =
+		VK_IMAGE_ASPECT_COLOR_BIT;
+
+	imageViewInfo.subresourceRange.baseMipLevel = 0;
+	imageViewInfo.subresourceRange.levelCount = 1;
+
+	imageViewInfo.subresourceRange.baseArrayLayer = 0;
+	imageViewInfo.subresourceRange.layerCount = 1;
+
+
+	// ========================================================
+	// 5. CREATE IMAGE VIEW HANDLE
+	// ========================================================
+
+	result = vkCreateImageView(
+		device,
+		&imageViewInfo,
+		nullptr,
+		&res.hdrImageView
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create HDR image view");
+
+		vmaDestroyImage(
+			vmaAllocator,
+			res.hdrImage,
+			res.hdrAllocation
+		);
+
+		res.hdrImage = VK_NULL_HANDLE;
+		res.hdrAllocation = VK_NULL_HANDLE;
+
+		return false;
+	}
+
+	return true;
+}
 bool Application::initializeVMA()
 {
 	VmaVulkanFunctions vmaFuncInfo{};
 	VmaAllocatorCreateInfo vmaAllocInfo
 	{
-		.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+		.flags = 0,
 		.physicalDevice = physicalDevice,
 		.device = device,
 		.pVulkanFunctions = &vmaFuncInfo,
@@ -683,7 +861,7 @@ bool Application::createSwapchain(uint32_t width, uint32_t height)
 		showError("Error allocating depth image");
 		return false;
 	}
-
+	
 	VkImageViewCreateInfo depthImgViewInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -698,11 +876,19 @@ bool Application::createSwapchain(uint32_t width, uint32_t height)
 		return false;
 	}
 
+	for (FrameResources& res : frameResources) {
+		if (!createHdrTarget(res)) {
+			return false;
+		}
+	}
+
+
 	return true;
 }
 
 void Application::destroySwapchain()
 {
+	destroyHdrTargets();
 	for (VkImageView swapchainImgView : swapchainImageViews)
 	{
 		vkDestroyImageView(device, swapchainImgView, nullptr);
@@ -945,12 +1131,15 @@ VkPipeline Application::createGraphicsPipeline()
 
 
 	// Dynamic rendering configuration
+	VkFormat colorAttachmentFormats[] = {
+		VK_FORMAT_R16G16B16A16_SFLOAT
+	};
 	VkPipelineRenderingCreateInfo renderInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
 		.colorAttachmentCount = 1,
-		.pColorAttachmentFormats = &swapchainFormat,
-		.depthAttachmentFormat = depthFormat
+		.pColorAttachmentFormats = colorAttachmentFormats,
+		.depthAttachmentFormat = VK_FORMAT_UNDEFINED
 	};
 
 
@@ -1085,7 +1274,7 @@ void Application::render()
 	vkWaitSemaphores(device, &waitInfo, UINT64_MAX);
 
 	// now its safe to start recording commands
-	FrameResources &res = frameResources[frameResIndex];
+	FrameResources& res = frameResources[frameResIndex];
 	vkResetCommandPool(device, res.commandPool, 0);
 
 	// get the resources for this frame
@@ -1154,6 +1343,30 @@ void Application::render()
 			}
 		}
 	};
+
+
+	VkRenderingAttachmentInfo hdrColorAttachment{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = res.hdrImageView,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+		.clearValue = {
+			.color = { { 0.0f, 0.0f, 0.0f, 1.0f } }
+		}
+	};
+	VkRenderingInfo hdrRenderingInfo{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = {
+			.offset = { 0, 0 },
+			.extent = { swapchainWidth, swapchainHeight }
+		},
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &hdrColorAttachment,
+	};
+
+
 	VkDependencyInfo depInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -1162,25 +1375,147 @@ void Application::render()
 	};
 	vkCmdPipelineBarrier2(res.commandBuffer, &depInfo);
 
-	// setup the attachments (color and depth) and begin rendering (dynamic)
+	// Determine where the image was previously used.
+	VkPipelineStageFlags2 hdrSrcStage =
+		VK_PIPELINE_STAGE_2_NONE;
+
+	VkAccessFlags2 hdrSrcAccess = 0;
+
+	if (res.hdrLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+	{
+		// The image was previously available for fragment shader sampling.
+		hdrSrcStage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+		hdrSrcAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+	}
+	else if (res.hdrLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+	{
+		showError("Unexpected HDR image layout");
+		return;
+	}
+
+	// Transition HDR image into a color attachment.
+	VkImageMemoryBarrier2 hdrBarrier{};
+
+	hdrBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+
+	hdrBarrier.srcStageMask = hdrSrcStage;
+	hdrBarrier.srcAccessMask = hdrSrcAccess;
+
+	hdrBarrier.dstStageMask =
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+
+	hdrBarrier.dstAccessMask =
+		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+
+	hdrBarrier.oldLayout = res.hdrLayout;
+
+	hdrBarrier.newLayout =
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+	hdrBarrier.srcQueueFamilyIndex =
+		VK_QUEUE_FAMILY_IGNORED;
+
+	hdrBarrier.dstQueueFamilyIndex =
+		VK_QUEUE_FAMILY_IGNORED;
+
+	hdrBarrier.image = res.hdrImage;
+
+	hdrBarrier.subresourceRange = {
+		.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+		.baseMipLevel = 0,
+		.levelCount = 1,
+		.baseArrayLayer = 0,
+		.layerCount = 1
+	};
+
+	// Execute the transition.
+	VkDependencyInfo hdrDependency{};
+
+	hdrDependency.sType =
+		VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+
+	hdrDependency.imageMemoryBarrierCount = 1;
+	hdrDependency.pImageMemoryBarriers = &hdrBarrier;
+
+	vkCmdPipelineBarrier2(
+		res.commandBuffer,
+		&hdrDependency
+	);
+
+	// Update our CPU-side layout tracking.
+	res.hdrLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+	// Render the raymarched scene into the HDR attachment.
+	vkCmdBeginRendering(
+		res.commandBuffer,
+		&hdrRenderingInfo
+	);
+
+	VkViewport viewport
+	{
+		.x = 0.0f,
+		.y = 0.0f,
+		.width = static_cast<float>(swapchainWidth),
+		.height = static_cast<float>(swapchainHeight),
+		.minDepth = 0.0f,
+		.maxDepth = 1.0f
+	};
+	vkCmdSetViewport(res.commandBuffer, 0, 1, &viewport);
+
+	VkRect2D scissor
+	{
+		.offset{ .x = 0, .y = 0 },
+		.extent{ .width = swapchainWidth, .height = swapchainHeight }
+	};
+	vkCmdSetScissor(res.commandBuffer, 0, 1, &scissor);
+
+	vkCmdBindPipeline(
+		res.commandBuffer,
+		VK_PIPELINE_BIND_POINT_GRAPHICS,
+		pipeline
+	);
+
+	const float aspectRatio =
+		static_cast<float>(swapchainWidth) /
+		static_cast<float>(swapchainHeight);
+	glm::mat4 view = camera.getViewMatrix();
+	glm::mat4 projection = camera.getProjectionMatrix(aspectRatio);
+	glm::mat4 viewProjection = projection * view;
+
+	RaymarchPushConstants pushConstants{};
+	pushConstants.inverseViewProjection = glm::inverse(viewProjection);
+	pushConstants.cameraPosition = glm::vec4(camera.getPosition(), 1.0f);
+	pushConstants.params = glm::vec4(
+		static_cast<float>(swapchainWidth),
+		static_cast<float>(swapchainHeight),
+		0.10f,
+		2.2f
+	);
+
+	vkCmdPushConstants(
+		res.commandBuffer,
+		pipelineLayout,
+		VK_SHADER_STAGE_FRAGMENT_BIT,
+		0,
+		sizeof(RaymarchPushConstants),
+		&pushConstants
+	);
+
+	vkCmdDraw(res.commandBuffer, 3, 1, 0, 0);
+	vkCmdEndRendering(res.commandBuffer);
+
+
+	// Clear the swapchain image; tone mapping will be added in a later pass.
 	VkRenderingAttachmentInfo colorAttachInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
 		.imageView = swapchainImageViews[imageIndex],
 		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, // clear the image
-		.storeOp = VK_ATTACHMENT_STORE_OP_STORE, // keep data for presentation
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
 		.clearValue{.color{0.01f, 0.01f, 0.01f, 1}}
 	};
-	VkRenderingAttachmentInfo depthAttachInfo
-	{
-		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-		.imageView = depthImageView,
-		.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, // clear the depth data
-		.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, // don't care after rendering
-		.clearValue{.depthStencil{1.0f, 0}}
-	};
+
 	VkRenderingInfo renderingInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
@@ -1191,100 +1526,49 @@ void Application::render()
 		},
 		.layerCount = 1,
 		.colorAttachmentCount = 1,
-		.pColorAttachments = &colorAttachInfo,
-		.pDepthAttachment = &depthAttachInfo
+		.pColorAttachments = &colorAttachInfo
 	};
 
-	// begin dynamic rendering
 	vkCmdBeginRendering(res.commandBuffer, &renderingInfo);
-	{
-		// Viewport
-		VkViewport viewport
-		{
-			.x = 0.0f,
-			.y = 0.0f,
-			.width = static_cast<float>(swapchainWidth),
-			.height = static_cast<float>(swapchainHeight),
-			.minDepth = 0.0f,
-			.maxDepth = 1.0f
-		};
-
-		vkCmdSetViewport(
-			res.commandBuffer, 0, 1, &viewport
-		);
-
-		// Scissor
-		VkRect2D scissor
-		{
-			.offset{ .x = 0, .y = 0 },
-			.extent{
-				.width = swapchainWidth,
-				.height = swapchainHeight
-			}
-		};
-
-		vkCmdSetScissor(
-			res.commandBuffer, 0, 1, &scissor
-		);
-
-		// Bind graphics pipeline
-		vkCmdBindPipeline(
-			res.commandBuffer,
-			VK_PIPELINE_BIND_POINT_GRAPHICS,
-			pipeline
-		);
-
-		const float aspectRatio =
-			static_cast<float>(swapchainWidth) /
-			static_cast<float>(swapchainHeight);
-
-		glm::mat4 view = camera.getViewMatrix();
-
-		glm::mat4 projection =
-			camera.getProjectionMatrix(aspectRatio);
-
-		glm::mat4 viewProjection =
-			projection * view;
-
-
-		RaymarchPushConstants pushConstants{};
-
-		pushConstants.inverseViewProjection =
-			glm::inverse(viewProjection);
-
-		pushConstants.cameraPosition =
-			glm::vec4(camera.getPosition(), 1.0f);
-
-		pushConstants.params = glm::vec4(
-			static_cast<float>(swapchainWidth),
-			static_cast<float>(swapchainHeight),
-			0.10f,
-			2.2f
-		);
-
-
-		vkCmdPushConstants(
-			res.commandBuffer,
-			pipelineLayout,
-			VK_SHADER_STAGE_FRAGMENT_BIT,
-			0,
-			sizeof(RaymarchPushConstants),
-			&pushConstants
-		);
-
-
-		vkCmdDraw(
-			res.commandBuffer,
-			3,
-			1,
-			0,
-			0
-		);
-
-	}
-
 	vkCmdEndRendering(res.commandBuffer);
 	// transition the image from color attachment to presentation so we can show it
+	VkImageMemoryBarrier2 ShaderReadBarrier
+	{
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+		.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+		.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = res.hdrImage,
+		.subresourceRange = {
+			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+			.baseMipLevel = 0,
+			.levelCount = 1,
+			.baseArrayLayer = 0,
+			.layerCount = 1
+		},
+	};
+	VkDependencyInfo shaderReadDependency{};
+
+	shaderReadDependency.sType =
+		VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+
+	shaderReadDependency.imageMemoryBarrierCount = 1;
+	shaderReadDependency.pImageMemoryBarriers = &ShaderReadBarrier;
+
+	vkCmdPipelineBarrier2(
+		res.commandBuffer,
+		&shaderReadDependency
+	);
+
+	// Update tracked layout.
+	res.hdrLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+
 	VkImageMemoryBarrier2 presentLayoutBarrier
 	{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
@@ -1367,3 +1651,162 @@ void Application::render()
 	vkQueuePresentKHR(gfxQueue, &presentInfo);
 }
 
+bool Application::createCompositeDescriptorSetLayout() {
+	VkDescriptorSetLayoutBinding compositeBinding{
+		.binding = 0,
+		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.descriptorCount = 1,
+		.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		.pImmutableSamplers = nullptr
+	};
+	VkDescriptorSetLayoutCreateInfo compositeCreateInfo{
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.bindingCount = 1,
+		.pBindings = &compositeBinding
+	};
+	VkResult result = vkCreateDescriptorSetLayout(device, &compositeCreateInfo, nullptr, &compositeDescriptorSetLayout);
+	if (result != VK_SUCCESS) {
+		showError("Error Creating Descriptor Resources");
+		std::cerr << "Error Creating Descriptor Resources" << std::endl;
+		return false;
+	}
+	return true;
+};
+
+bool Application::createHdrSampler() {
+	VkSamplerCreateInfo compositeSampler{
+		.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+		.pNext = nullptr,
+		.flags = 0,
+		.magFilter = VK_FILTER_LINEAR,
+		.minFilter = VK_FILTER_LINEAR,
+		.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+		.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.mipLodBias = 0.0,
+		.anisotropyEnable = VK_FALSE,
+		.maxAnisotropy = 1.0f,
+		.compareEnable = VK_FALSE,
+		.compareOp = VK_COMPARE_OP_ALWAYS,
+		.minLod = 0.0f,
+		.maxLod = 0.0f,
+		.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
+		.unnormalizedCoordinates = VK_FALSE
+	};
+	VkResult result = vkCreateSampler(device, &compositeSampler, nullptr, &hdrSampler);
+	if (result != VK_SUCCESS) {
+		showError("Error Creating Sampler Resources");
+		std::cerr << "Error Creating Sampler Resources" << std::endl;
+		return false;
+	}
+	return true;
+}
+
+bool Application::createCompositeDescriptorPool() {
+	VkDescriptorPoolSize poolSize{
+		.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.descriptorCount = MaxFramesInFlight
+	};
+	VkDescriptorPoolCreateInfo createInfo{
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.pNext = nullptr,
+		.maxSets = 1,
+		.poolSizeCount = 1,
+		.pPoolSizes = &poolSize
+	};
+	VkResult result = vkCreateDescriptorPool(device, &createInfo, nullptr, &CompositeDescriptorPool);
+	if (result != VK_SUCCESS) {
+		showError("Error Creating Descriptor Pool Resources");
+		std::cerr << "Error Creating Descriptor Pool Resources" << std::endl;
+		return false;
+	}
+	return true;
+}
+
+bool Application::createCompositeDescriptorSets()
+{
+	// One descriptor set layout for each frame
+	std::array<VkDescriptorSetLayout, MaxFramesInFlight> layouts{};
+
+	for (uint32_t i = 0; i < MaxFramesInFlight; i++)
+	{
+		layouts[i] = compositeDescriptorSetLayout;
+	}
+
+	// Allocate descriptor sets
+	std::array<VkDescriptorSet, MaxFramesInFlight> descriptorSets{};
+
+	VkDescriptorSetAllocateInfo allocationInfo{
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+		.descriptorPool = CompositeDescriptorPool,
+		.descriptorSetCount = MaxFramesInFlight,
+		.pSetLayouts = layouts.data()
+	};
+
+	VkResult result = vkAllocateDescriptorSets(
+		device,
+		&allocationInfo,
+		descriptorSets.data()
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		std::cerr << "Failed to allocate composite descriptor sets. VkResult: "
+			<< result << '\n';
+
+		return false;
+	}
+
+	// Connect each descriptor set to its corresponding HDR image
+	for (uint32_t i = 0; i < MaxFramesInFlight; i++)
+	{
+		frameResources[i].compositeDescriptorSet = descriptorSets[i];
+
+		VkDescriptorImageInfo imageInfo{
+			.sampler = hdrSampler,
+			.imageView = frameResources[i].hdrImageView,
+			.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+		};
+
+		VkWriteDescriptorSet descriptorWrite{
+			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+
+			.dstSet = frameResources[i].compositeDescriptorSet,
+			.dstBinding = 0,
+			.dstArrayElement = 0,
+
+			.descriptorCount = 1,
+			.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+
+			.pImageInfo = &imageInfo
+		};
+
+		vkUpdateDescriptorSets(
+			device,
+			1,
+			&descriptorWrite,
+			0,
+			nullptr
+		);
+	}
+
+	return true;
+}
+
+bool Application::createCompositePipelineLayout() {
+	VkPipelineLayoutCreateInfo layoutCreationInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.pNext = nullptr,
+		.flags = 0,
+		.setLayoutCount = 1,
+		.pSetLayouts = &compositeDescriptorSetLayout,
+		.pushConstantRangeCount = 0,
+		.pPushConstantRanges = nullptr
+	};
+	VkResult result = vkCreatePipelineLayout(device, &layoutCreationInfo, nullptr, &compositePipelineLayout);
+	if (result != VK_SUCCESS) {
+		showError("Error Creating Composite Pipeline Layout");
+		std::cerr << "Error Creating Composite Pipeline Layout" << std::endl;
+	};
+}

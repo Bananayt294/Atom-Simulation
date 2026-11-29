@@ -18,13 +18,22 @@ typedef struct VmaAllocation_T* VmaAllocation;
 
 struct FrameResources
 {
+	VkDescriptorSet compositeDescriptorSet = VK_NULL_HANDLE;
 	VkCommandPool commandPool = nullptr;
 	VkCommandBuffer commandBuffer = nullptr;
 	VkSemaphore imageAcquiredSemaphore = nullptr;
+	VkImage hdrImage = VK_NULL_HANDLE;
+	VmaAllocation hdrAllocation = VK_NULL_HANDLE;
+	VkImageView hdrImageView = VK_NULL_HANDLE;
+	VkImageLayout hdrLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 
 class Application
-{
+{	
+	VkPipelineLayout compositePipelineLayout;
+	VkDescriptorPool CompositeDescriptorPool;
+	VkSampler hdrSampler = VK_NULL_HANDLE;
+	VkDescriptorSetLayout compositeDescriptorSetLayout = VK_NULL_HANDLE;
 	Camera camera;
 	constexpr static uint32_t VulkanVersion{ VK_API_VERSION_1_4 };
 	constexpr static uint32_t MaxFramesInFlight{ 2 };
@@ -84,7 +93,6 @@ class Application
 	std::array<FrameResources, MaxFramesInFlight> frameResources;
 
 	void showError(const std::string &errorMessasge) const;
-
 	bool initializeVulkan();
 	bool createVulkanInstance();
 	bool createSurface();
@@ -100,7 +108,15 @@ class Application
 	bool createSyncResources();
 	bool createCommandBuffers();
 	void render();
-
+	bool checkHDRFormatSupport();
+	bool createHdrTarget(FrameResources& res);
+	void destroyHdrTargets();
+	bool createCompositeDescriptorSetLayout();
+	bool createHdrSampler();
+	bool createCompositeDescriptorPool();
+	bool createCompositeDescriptorSets();
+	bool createCompositePipelineLayout();
+	bool createCompositePipeline();
 public:
 	bool initialize();
 	void shutdown();
