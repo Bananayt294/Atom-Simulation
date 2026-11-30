@@ -14,6 +14,18 @@ This project visualizes that probability density as a three-dimensional electron
 
 The current implementation focuses on the **2p atomic orbital**, using a fragment shader to evaluate and render its spatial density along camera rays.
 
+## Controls
+
+The scene can be explored using the camera controls:
+
+| Input | Action |
+|---|---|
+| W | Move forward |
+| A | Move left |
+| S | Move backward |
+| D | Move right |
+| Mouse | Look around |
+
 ## Rendering Approach
 
 The project uses a GPU-based raymarching approach.
@@ -45,8 +57,6 @@ This separation allows additional post-processing effects to be introduced witho
 | CMake | Build system |
 
 ## Project Structure
-
-The project is organized around the Vulkan application, camera implementation, and shader resources.
 
 ```text
 AtomSimulation/
