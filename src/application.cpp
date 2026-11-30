@@ -7,7 +7,7 @@
 #define VMA_IMPLEMENTATION
 #include <vma/vk_mem_alloc.h>
 #include <filesystem>
-#include <iostream>	
+#include <iostream>
 
 
 bool Application::initialize()
@@ -103,6 +103,18 @@ void Application::shutdown()
 			pipeline = VK_NULL_HANDLE;
 		}
 
+		if (compositePipeline != VK_NULL_HANDLE)
+		{
+			vkDestroyPipeline(device, compositePipeline, nullptr);
+			compositePipeline = VK_NULL_HANDLE;
+		}
+
+		if (compositePipelineLayout != VK_NULL_HANDLE)
+		{
+			vkDestroyPipelineLayout(device, compositePipelineLayout, nullptr);
+			compositePipelineLayout = VK_NULL_HANDLE;
+		}
+
 		// Shader modules.
 		if (vertShader != VK_NULL_HANDLE)
 		{
@@ -125,6 +137,16 @@ void Application::shutdown()
 			vmaDestroyAllocator(vmaAllocator);
 			vmaAllocator = VK_NULL_HANDLE;
 		}
+
+		if (CompositeDescriptorPool)
+			vkDestroyDescriptorPool(device, CompositeDescriptorPool, nullptr);
+
+		if (hdrSampler)
+			vkDestroySampler(device, hdrSampler, nullptr);
+
+		if (compositeDescriptorSetLayout)
+			vkDestroyDescriptorSetLayout(device, compositeDescriptorSetLayout, nullptr);
+
 
 		// Destroy logical device.
 		vkDestroyDevice(device, nullptr);
@@ -346,6 +368,18 @@ bool Application::initializeVulkan()
 	if (pipeline = createGraphicsPipeline(); !pipeline)
 	{
 		showError("Unable to initialize the graphics pipeline");
+		return false;
+	}
+
+	if (!createCompositePipelineLayout())
+	{
+		showError("Unable to create the composite pipeline layout");
+		return false;
+	}
+
+	if (!createCompositePipeline())
+	{
+		showError("Unable to create the composite pipeline");
 		return false;
 	}
 
@@ -962,18 +996,30 @@ VkShaderModule Application::createShaderModule(const std::string &fileName, shad
 
 bool Application::createShaders()
 {
-	// create the shader modules that we'll need for the graphics pipeline
+	// Raymarch shaders
 	if (vertShader = createShaderModule("shader.vert", shaderc_vertex_shader); !vertShader)
 	{
 		return false;
 	}
+
 	if (fragShader = createShaderModule("shader.frag", shaderc_fragment_shader); !fragShader)
 	{
 		return false;
 	}
+
+	// Composite shaders
+	if (compositeVertShader = createShaderModule("composite.vert", shaderc_vertex_shader); !compositeVertShader)
+	{
+		return false;
+	}
+
+	if (compositeFragShader = createShaderModule("composite.frag", shaderc_fragment_shader); !compositeFragShader)
+	{
+		return false;
+	}
+
 	return true;
 }
-
 
 VkPipeline Application::createGraphicsPipeline()
 {
@@ -1249,19 +1295,47 @@ bool Application::createCommandBuffers()
 	return true;
 }
 
+
 void Application::render()
 {
-	// first check if our swapchain is still valid
+	if (pipeline == VK_NULL_HANDLE ||
+		pipelineLayout == VK_NULL_HANDLE ||
+		compositePipeline == VK_NULL_HANDLE ||
+		compositePipelineLayout == VK_NULL_HANDLE)
+	{
+		showError("Cannot render because a graphics pipeline or pipeline layout is unavailable");
+		running = false;
+		return;
+	}
+
 	if (requireSwapchainRecreate)
 	{
 		vkDeviceWaitIdle(device);
 		destroySwapchain();
-		createSwapchain(width, height);
+
+		if (!createSwapchain(width, height))
+		{
+			showError("Failed to recreate swapchain");
+			return;
+		}
+
+		if (vkResetDescriptorPool(device, CompositeDescriptorPool, 0) != VK_SUCCESS)
+		{
+			showError("Failed to reset composite descriptor pool");
+			return;
+		}
+
+		if (!createCompositeDescriptorSets())
+		{
+			showError("Failed to recreate composite descriptor sets");
+			return;
+		}
+
 		requireSwapchainRecreate = false;
 	}
 
-	const uint32_t frameResIndex = frameIndex++ % MaxFramesInFlight;
-	const uint64_t signalValue = nextSignalValue++;
+	const uint32_t frameResIndex = static_cast<uint32_t>(frameIndex % MaxFramesInFlight);
+	const uint64_t signalValue = nextSignalValue;
 	const uint64_t waitValue = signalValue - MaxFramesInFlight;
 
 	VkSemaphoreWaitInfo waitInfo
@@ -1271,19 +1345,24 @@ void Application::render()
 		.pSemaphores = &timelineSemaphore,
 		.pValues = &waitValue
 	};
+
 	vkWaitSemaphores(device, &waitInfo, UINT64_MAX);
 
-	// now its safe to start recording commands
 	FrameResources& res = frameResources[frameResIndex];
 	vkResetCommandPool(device, res.commandPool, 0);
 
-	// get the resources for this frame
-	VkSemaphore imageAcquireSemaphore = frameResources[frameResIndex].imageAcquiredSemaphore;
+	VkSemaphore imageAcquireSemaphore = res.imageAcquiredSemaphore;
 
 	uint32_t imageIndex = 0;
-	VkResult acquireResult = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, imageAcquireSemaphore, VK_NULL_HANDLE, &imageIndex);
+	VkResult acquireResult = vkAcquireNextImageKHR(
+		device,
+		swapchain,
+		UINT64_MAX,
+		imageAcquireSemaphore,
+		VK_NULL_HANDLE,
+		&imageIndex
+	);
 
-	// handle resize and out-of-date images, may need swapchain recreate
 	if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
 	{
 		requireSwapchainRecreate = true;
@@ -1291,19 +1370,22 @@ void Application::render()
 	}
 	else if (acquireResult == VK_SUBOPTIMAL_KHR)
 	{
-		// can render this frame, recreate next time around
 		requireSwapchainRecreate = true;
 	}
+	else if (acquireResult != VK_SUCCESS)
+	{
+		showError("Failed to acquire swapchain image: " + std::to_string(acquireResult));
+		return;
+	}
 
-	// begin recording commands
 	VkCommandBufferBeginInfo cmdBeginInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
 		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
 	};
+
 	vkBeginCommandBuffer(res.commandBuffer, &cmdBeginInfo);
 
-	// transition the color and depth images
 	std::vector<VkImageMemoryBarrier2> layoutBarriers
 	{
 		{
@@ -1314,6 +1396,8 @@ void Application::render()
 			.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
 			.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+			.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 			.image = swapchainImages[imageIndex],
 			.subresourceRange
 			{
@@ -1321,17 +1405,20 @@ void Application::render()
 				.baseMipLevel = 0,
 				.levelCount = 1,
 				.baseArrayLayer = 0,
-				.layerCount = 1,
+				.layerCount = 1
 			}
 		},
 		{
 			.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
 			.srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
 			.srcAccessMask = 0,
-			.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, // both specified to control memory access at both stages (write)
+			.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+				VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
 			.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
 			.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
 			.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+			.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 			.image = depthImage,
 			.subresourceRange
 			{
@@ -1339,13 +1426,13 @@ void Application::render()
 				.baseMipLevel = 0,
 				.levelCount = 1,
 				.baseArrayLayer = 0,
-				.layerCount = 1,
+				.layerCount = 1
 			}
 		}
 	};
 
-
-	VkRenderingAttachmentInfo hdrColorAttachment{
+	VkRenderingAttachmentInfo hdrColorAttachment
+	{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
 		.imageView = res.hdrImageView,
 		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -1355,7 +1442,9 @@ void Application::render()
 			.color = { { 0.0f, 0.0f, 0.0f, 1.0f } }
 		}
 	};
-	VkRenderingInfo hdrRenderingInfo{
+
+	VkRenderingInfo hdrRenderingInfo
+	{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
 		.renderArea = {
 			.offset = { 0, 0 },
@@ -1363,9 +1452,8 @@ void Application::render()
 		},
 		.layerCount = 1,
 		.colorAttachmentCount = 1,
-		.pColorAttachments = &hdrColorAttachment,
+		.pColorAttachments = &hdrColorAttachment
 	};
-
 
 	VkDependencyInfo depInfo
 	{
@@ -1373,17 +1461,14 @@ void Application::render()
 		.imageMemoryBarrierCount = static_cast<uint32_t>(layoutBarriers.size()),
 		.pImageMemoryBarriers = layoutBarriers.data()
 	};
+
 	vkCmdPipelineBarrier2(res.commandBuffer, &depInfo);
 
-	// Determine where the image was previously used.
-	VkPipelineStageFlags2 hdrSrcStage =
-		VK_PIPELINE_STAGE_2_NONE;
-
+	VkPipelineStageFlags2 hdrSrcStage = VK_PIPELINE_STAGE_2_NONE;
 	VkAccessFlags2 hdrSrcAccess = 0;
 
 	if (res.hdrLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 	{
-		// The image was previously available for fragment shader sampling.
 		hdrSrcStage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 		hdrSrcAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 	}
@@ -1393,7 +1478,6 @@ void Application::render()
 		return;
 	}
 
-	// Transition HDR image into a color attachment.
 	VkImageMemoryBarrier2 hdrBarrier{};
 
 	hdrBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -1401,26 +1485,19 @@ void Application::render()
 	hdrBarrier.srcStageMask = hdrSrcStage;
 	hdrBarrier.srcAccessMask = hdrSrcAccess;
 
-	hdrBarrier.dstStageMask =
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-
-	hdrBarrier.dstAccessMask =
-		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+	hdrBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	hdrBarrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 
 	hdrBarrier.oldLayout = res.hdrLayout;
+	hdrBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
-	hdrBarrier.newLayout =
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-	hdrBarrier.srcQueueFamilyIndex =
-		VK_QUEUE_FAMILY_IGNORED;
-
-	hdrBarrier.dstQueueFamilyIndex =
-		VK_QUEUE_FAMILY_IGNORED;
+	hdrBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	hdrBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 
 	hdrBarrier.image = res.hdrImage;
 
-	hdrBarrier.subresourceRange = {
+	hdrBarrier.subresourceRange =
+	{
 		.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
 		.baseMipLevel = 0,
 		.levelCount = 1,
@@ -1428,28 +1505,17 @@ void Application::render()
 		.layerCount = 1
 	};
 
-	// Execute the transition.
 	VkDependencyInfo hdrDependency{};
 
-	hdrDependency.sType =
-		VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-
+	hdrDependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
 	hdrDependency.imageMemoryBarrierCount = 1;
 	hdrDependency.pImageMemoryBarriers = &hdrBarrier;
 
-	vkCmdPipelineBarrier2(
-		res.commandBuffer,
-		&hdrDependency
-	);
+	vkCmdPipelineBarrier2(res.commandBuffer, &hdrDependency);
 
-	// Update our CPU-side layout tracking.
 	res.hdrLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
-	// Render the raymarched scene into the HDR attachment.
-	vkCmdBeginRendering(
-		res.commandBuffer,
-		&hdrRenderingInfo
-	);
+	vkCmdBeginRendering(res.commandBuffer, &hdrRenderingInfo);
 
 	VkViewport viewport
 	{
@@ -1460,6 +1526,7 @@ void Application::render()
 		.minDepth = 0.0f,
 		.maxDepth = 1.0f
 	};
+
 	vkCmdSetViewport(res.commandBuffer, 0, 1, &viewport);
 
 	VkRect2D scissor
@@ -1467,6 +1534,7 @@ void Application::render()
 		.offset{ .x = 0, .y = 0 },
 		.extent{ .width = swapchainWidth, .height = swapchainHeight }
 	};
+
 	vkCmdSetScissor(res.commandBuffer, 0, 1, &scissor);
 
 	vkCmdBindPipeline(
@@ -1478,6 +1546,7 @@ void Application::render()
 	const float aspectRatio =
 		static_cast<float>(swapchainWidth) /
 		static_cast<float>(swapchainHeight);
+
 	glm::mat4 view = camera.getViewMatrix();
 	glm::mat4 projection = camera.getProjectionMatrix(aspectRatio);
 	glm::mat4 viewProjection = projection * view;
@@ -1504,35 +1573,7 @@ void Application::render()
 	vkCmdDraw(res.commandBuffer, 3, 1, 0, 0);
 	vkCmdEndRendering(res.commandBuffer);
 
-
-	// Clear the swapchain image; tone mapping will be added in a later pass.
-	VkRenderingAttachmentInfo colorAttachInfo
-	{
-		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-		.imageView = swapchainImageViews[imageIndex],
-		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-		.clearValue{.color{0.01f, 0.01f, 0.01f, 1}}
-	};
-
-	VkRenderingInfo renderingInfo
-	{
-		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-		.renderArea
-		{
-			.offset{.x = 0, .y = 0},
-			.extent{.width = swapchainWidth, .height = swapchainHeight}
-		},
-		.layerCount = 1,
-		.colorAttachmentCount = 1,
-		.pColorAttachments = &colorAttachInfo
-	};
-
-	vkCmdBeginRendering(res.commandBuffer, &renderingInfo);
-	vkCmdEndRendering(res.commandBuffer);
-	// transition the image from color attachment to presentation so we can show it
-	VkImageMemoryBarrier2 ShaderReadBarrier
+	VkImageMemoryBarrier2 shaderReadBarrier
 	{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
 		.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -1550,34 +1591,79 @@ void Application::render()
 			.levelCount = 1,
 			.baseArrayLayer = 0,
 			.layerCount = 1
-		},
+		}
 	};
+
 	VkDependencyInfo shaderReadDependency{};
 
-	shaderReadDependency.sType =
-		VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-
+	shaderReadDependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
 	shaderReadDependency.imageMemoryBarrierCount = 1;
-	shaderReadDependency.pImageMemoryBarriers = &ShaderReadBarrier;
+	shaderReadDependency.pImageMemoryBarriers = &shaderReadBarrier;
 
-	vkCmdPipelineBarrier2(
-		res.commandBuffer,
-		&shaderReadDependency
-	);
+	vkCmdPipelineBarrier2(res.commandBuffer, &shaderReadDependency);
 
-	// Update tracked layout.
 	res.hdrLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+	VkRenderingAttachmentInfo colorAttachInfo
+	{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = swapchainImageViews[imageIndex],
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+		.clearValue{ .color{ 0.01f, 0.01f, 0.01f, 1.0f } }
+	};
+
+	VkRenderingInfo renderingInfo
+	{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea
+		{
+			.offset{ .x = 0, .y = 0 },
+			.extent{ .width = swapchainWidth, .height = swapchainHeight }
+		},
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colorAttachInfo
+	};
+
+	vkCmdBeginRendering(res.commandBuffer, &renderingInfo);
+
+	vkCmdSetViewport(res.commandBuffer, 0, 1, &viewport);
+	vkCmdSetScissor(res.commandBuffer, 0, 1, &scissor);
+
+	vkCmdBindPipeline(
+		res.commandBuffer,
+		VK_PIPELINE_BIND_POINT_GRAPHICS,
+		compositePipeline
+	);
+
+	vkCmdBindDescriptorSets(
+		res.commandBuffer,
+		VK_PIPELINE_BIND_POINT_GRAPHICS,
+		compositePipelineLayout,
+		0,
+		1,
+		&res.compositeDescriptorSet,
+		0,
+		nullptr
+	);
+
+	vkCmdDraw(res.commandBuffer, 3, 1, 0, 0);
+
+	vkCmdEndRendering(res.commandBuffer);
 
 	VkImageMemoryBarrier2 presentLayoutBarrier
 	{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
 		.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
 		.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		.dstStageMask = VK_PIPELINE_STAGE_2_NONE, // nothing is waiting, but the cache is flushed and layout is transition
+		.dstStageMask = VK_PIPELINE_STAGE_2_NONE,
 		.dstAccessMask = 0,
 		.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 		.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 		.image = swapchainImages[imageIndex],
 		.subresourceRange
 		{
@@ -1585,70 +1671,93 @@ void Application::render()
 			.baseMipLevel = 0,
 			.levelCount = 1,
 			.baseArrayLayer = 0,
-			.layerCount = 1,
+			.layerCount = 1
 		}
 	};
+
 	VkDependencyInfo presentDepInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
 		.imageMemoryBarrierCount = 1,
 		.pImageMemoryBarriers = &presentLayoutBarrier
 	};
+
 	vkCmdPipelineBarrier2(res.commandBuffer, &presentDepInfo);
 
 	vkEndCommandBuffer(res.commandBuffer);
 
-	// ensure swapchain image is actually vailable to start color output
 	VkSemaphoreSubmitInfo imageAcquireWaitInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
 		.semaphore = imageAcquireSemaphore,
-		.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT // wait before drawing to image
+		.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
 	};
-	// signal that the image can be presented
+
 	std::vector<VkSemaphoreSubmitInfo> semaphoreSignals
 	{
-		{ // render work completion signal
+		{
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
 			.semaphore = renderCompleteSemaphores[imageIndex],
 			.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT
 		},
-		{ // entire frame is completed (timeline)
+		{
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
 			.semaphore = timelineSemaphore,
 			.value = signalValue,
 			.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
 		}
 	};
+
 	VkCommandBufferSubmitInfo cmdSubmitInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-		.commandBuffer = res.commandBuffer,
+		.commandBuffer = res.commandBuffer
 	};
+
 	VkSubmitInfo2 submitInfo
 	{
 		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
 		.waitSemaphoreInfoCount = 1,
-		.pWaitSemaphoreInfos = &imageAcquireWaitInfo, // ensure the image is ready
+		.pWaitSemaphoreInfos = &imageAcquireWaitInfo,
 		.commandBufferInfoCount = 1,
 		.pCommandBufferInfos = &cmdSubmitInfo,
 		.signalSemaphoreInfoCount = static_cast<uint32_t>(semaphoreSignals.size()),
 		.pSignalSemaphoreInfos = semaphoreSignals.data()
 	};
-	vkQueueSubmit2(gfxQueue, 1, &submitInfo, VK_NULL_HANDLE);
 
-	// present the image
-	VkPresentInfoKHR presentInfo{
+	VkResult submitResult = vkQueueSubmit2(gfxQueue, 1, &submitInfo, VK_NULL_HANDLE);
+
+	if (submitResult != VK_SUCCESS)
+	{
+		showError("Failed to submit command buffer: " + std::to_string(submitResult));
+		return;
+	}
+
+	frameIndex++;
+	nextSignalValue++;
+
+	VkPresentInfoKHR presentInfo
+	{
 		.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
 		.waitSemaphoreCount = 1,
-		.pWaitSemaphores = &renderCompleteSemaphores[imageIndex], // render work completed semaphore
+		.pWaitSemaphores = &renderCompleteSemaphores[imageIndex],
 		.swapchainCount = 1,
 		.pSwapchains = &swapchain,
 		.pImageIndices = &imageIndex,
 		.pResults = nullptr
 	};
 
-	vkQueuePresentKHR(gfxQueue, &presentInfo);
+	VkResult presentResult = vkQueuePresentKHR(gfxQueue, &presentInfo);
+
+	if (presentResult == VK_ERROR_OUT_OF_DATE_KHR ||
+		presentResult == VK_SUBOPTIMAL_KHR)
+	{
+		requireSwapchainRecreate = true;
+	}
+	else if (presentResult != VK_SUCCESS)
+	{
+		showError("Failed to present swapchain image: " + std::to_string(presentResult));
+	}
 }
 
 bool Application::createCompositeDescriptorSetLayout() {
@@ -1703,27 +1812,39 @@ bool Application::createHdrSampler() {
 	return true;
 }
 
-bool Application::createCompositeDescriptorPool() {
-	VkDescriptorPoolSize poolSize{
+bool Application::createCompositeDescriptorPool()
+{
+	VkDescriptorPoolSize poolSize
+	{
 		.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 		.descriptorCount = MaxFramesInFlight
 	};
-	VkDescriptorPoolCreateInfo createInfo{
+
+	VkDescriptorPoolCreateInfo poolInfo
+	{
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-		.pNext = nullptr,
-		.maxSets = 1,
+		.flags = 0,
+		.maxSets = MaxFramesInFlight,
 		.poolSizeCount = 1,
 		.pPoolSizes = &poolSize
 	};
-	VkResult result = vkCreateDescriptorPool(device, &createInfo, nullptr, &CompositeDescriptorPool);
-	if (result != VK_SUCCESS) {
-		showError("Error Creating Descriptor Pool Resources");
-		std::cerr << "Error Creating Descriptor Pool Resources" << std::endl;
+
+	VkResult result = vkCreateDescriptorPool(
+		device,
+		&poolInfo,
+		nullptr,
+		&CompositeDescriptorPool
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create composite descriptor pool. VkResult: " +
+			std::to_string(result));
 		return false;
 	}
+
 	return true;
 }
-
 bool Application::createCompositeDescriptorSets()
 {
 	// One descriptor set layout for each frame
@@ -1808,5 +1929,157 @@ bool Application::createCompositePipelineLayout() {
 	if (result != VK_SUCCESS) {
 		showError("Error Creating Composite Pipeline Layout");
 		std::cerr << "Error Creating Composite Pipeline Layout" << std::endl;
+		return false;
 	};
+	return true;
+}
+
+bool Application::createCompositePipeline()
+{
+	// Shader stages
+	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages{
+		{
+			{
+				.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+				.stage = VK_SHADER_STAGE_VERTEX_BIT,
+				.module = compositeVertShader,
+				.pName = "main",
+				.pSpecializationInfo = nullptr
+			},
+			{
+				.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+				.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+				.module = compositeFragShader,
+				.pName = "main",
+				.pSpecializationInfo = nullptr
+			}
+		}
+	};
+
+	// Vertex input
+	VkPipelineVertexInputStateCreateInfo vertexInputInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+		.vertexBindingDescriptionCount = 0,
+		.pVertexBindingDescriptions = nullptr,
+		.vertexAttributeDescriptionCount = 0,
+		.pVertexAttributeDescriptions = nullptr
+	};
+
+	// Input assembly
+	VkPipelineInputAssemblyStateCreateInfo inputAssemblyInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+		.primitiveRestartEnable = VK_FALSE
+	};
+
+	// Viewport state
+	VkPipelineViewportStateCreateInfo viewportInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+		.viewportCount = 1,
+		.pViewports = nullptr,
+		.scissorCount = 1,
+		.pScissors = nullptr
+	};
+
+	// Rasterization
+	VkPipelineRasterizationStateCreateInfo rasterizationInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+		.depthClampEnable = VK_FALSE,
+		.rasterizerDiscardEnable = VK_FALSE,
+		.polygonMode = VK_POLYGON_MODE_FILL,
+		.cullMode = VK_CULL_MODE_NONE,
+		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+		.depthBiasEnable = VK_FALSE,
+		.lineWidth = 1.0f
+	};
+
+	// Multisampling
+	VkPipelineMultisampleStateCreateInfo multisampleInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+		.sampleShadingEnable = VK_FALSE
+	};
+
+	// Color blending
+	VkPipelineColorBlendAttachmentState colorBlendAttachment{
+		.blendEnable = VK_FALSE,
+		.colorWriteMask =
+			VK_COLOR_COMPONENT_R_BIT |
+			VK_COLOR_COMPONENT_G_BIT |
+			VK_COLOR_COMPONENT_B_BIT |
+			VK_COLOR_COMPONENT_A_BIT
+	};
+
+	VkPipelineColorBlendStateCreateInfo colorBlendInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+		.logicOpEnable = VK_FALSE,
+		.attachmentCount = 1,
+		.pAttachments = &colorBlendAttachment
+	};
+
+	// Dynamic states
+	std::array<VkDynamicState, 2> dynamicStates{
+		VK_DYNAMIC_STATE_VIEWPORT,
+		VK_DYNAMIC_STATE_SCISSOR
+	};
+
+	VkPipelineDynamicStateCreateInfo dynamicStateInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+		.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
+		.pDynamicStates = dynamicStates.data()
+	};
+
+	// Dynamic rendering information
+	VkPipelineRenderingCreateInfo renderingInfo{
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+		.colorAttachmentCount = 1,
+		.pColorAttachmentFormats = &swapchainFormat,
+		.depthAttachmentFormat = VK_FORMAT_UNDEFINED,
+		.stencilAttachmentFormat = VK_FORMAT_UNDEFINED
+	};
+
+	// Graphics pipeline
+	VkGraphicsPipelineCreateInfo pipelineInfo{
+		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+		.pNext = &renderingInfo,
+
+		.stageCount = static_cast<uint32_t>(shaderStages.size()),
+		.pStages = shaderStages.data(),
+
+		.pVertexInputState = &vertexInputInfo,
+		.pInputAssemblyState = &inputAssemblyInfo,
+		.pTessellationState = nullptr,
+		.pViewportState = &viewportInfo,
+		.pRasterizationState = &rasterizationInfo,
+		.pMultisampleState = &multisampleInfo,
+		.pDepthStencilState = nullptr,
+		.pColorBlendState = &colorBlendInfo,
+		.pDynamicState = &dynamicStateInfo,
+
+		.layout = compositePipelineLayout,
+
+		.renderPass = VK_NULL_HANDLE,
+		.subpass = 0,
+
+		.basePipelineHandle = VK_NULL_HANDLE,
+		.basePipelineIndex = -1
+	};
+
+	VkResult result = vkCreateGraphicsPipelines(
+		device,
+		VK_NULL_HANDLE,
+		1,
+		&pipelineInfo,
+		nullptr,
+		&compositePipeline
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create composite pipeline: " +
+			std::to_string(result));
+		return false;
+	}
+
+	return true;
 }

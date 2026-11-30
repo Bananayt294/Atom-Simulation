@@ -17,25 +17,14 @@ const float DENSITY_SOFTNESS = 0.055;
 const float DENSITY_POWER = 1.15;
 
 
-// ============================================================
-// PUSH CONSTANTS
-// ============================================================
 
 layout(push_constant) uniform RaymarchData {
     mat4 inverseViewProjection;
     vec4 cameraPosition;
 
-    // x = screen width
-    // y = screen height
-    // z = orbital radial scale
-    // w = density strength
     vec4 params;
 } pc;
 
-
-// ============================================================
-// RAY / SPHERE INTERSECTION
-// ============================================================
 
 bool intersectSphere(
     vec3 rayOrigin,
@@ -67,9 +56,6 @@ bool intersectSphere(
 }
 
 
-// ============================================================
-// 2P PROBABILITY DENSITY
-// ============================================================
 
 float orbitalDensity(
     vec3 position,
@@ -89,11 +75,6 @@ float orbitalDensity(
 
     return radialDensity * angularDensity;
 }
-
-
-// ============================================================
-// DENSITY GRADIENT
-// ============================================================
 
 vec3 orbitalDensityGradient(
     vec3 position,
@@ -118,11 +99,6 @@ vec3 orbitalDensityGradient(
         -(position.z * y * y) / (radialScale * r)
     );
 }
-
-
-// ============================================================
-// DENSITY TO COLOUR
-// ============================================================
 
 vec3 getCloudColor(float normalizedDensity) {
     float d = clamp(normalizedDensity, 0.0, 1.0);
@@ -163,11 +139,6 @@ vec3 getCloudColor(float normalizedDensity) {
 
     return color;
 }
-
-
-// ============================================================
-// VOLUMETRIC LIGHTING
-// ============================================================
 
 vec3 shadeCloudSample(
     vec3 position,
@@ -226,11 +197,6 @@ vec3 shadeCloudSample(
 
     return color;
 }
-
-
-// ============================================================
-// RAY MARCHING
-// ============================================================
 
 vec4 rayMarch(
     vec3 rayOrigin,
@@ -334,10 +300,6 @@ vec4 rayMarch(
     );
 }
 
-
-// ============================================================
-// MAIN
-// ============================================================
 
 void main() {
 

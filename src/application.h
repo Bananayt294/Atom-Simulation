@@ -10,6 +10,10 @@
 #include <shaderc/shaderc.hpp>
 #include "camera.h"
 
+#ifndef ATOM_SHADER_DIR
+#define ATOM_SHADER_DIR "src/shaders"
+#endif
+
 struct SDL_Window;
 struct VmaAllocator_T;
 typedef struct VmaAllocator_T* VmaAllocator;
@@ -30,8 +34,11 @@ struct FrameResources
 
 class Application
 {	
-	VkPipelineLayout compositePipelineLayout;
-	VkDescriptorPool CompositeDescriptorPool;
+	VkPipeline compositePipeline = VK_NULL_HANDLE;
+	VkShaderModule compositeVertShader = VK_NULL_HANDLE;
+	VkShaderModule compositeFragShader = VK_NULL_HANDLE;
+	VkPipelineLayout compositePipelineLayout = VK_NULL_HANDLE;
+	VkDescriptorPool CompositeDescriptorPool = VK_NULL_HANDLE;
 	VkSampler hdrSampler = VK_NULL_HANDLE;
 	VkDescriptorSetLayout compositeDescriptorSetLayout = VK_NULL_HANDLE;
 	Camera camera;
