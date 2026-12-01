@@ -30,10 +30,25 @@ struct FrameResources
 	VmaAllocation hdrAllocation = VK_NULL_HANDLE;
 	VkImageView hdrImageView = VK_NULL_HANDLE;
 	VkImageLayout hdrLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+	VkImage brightImage = VK_NULL_HANDLE;
+	VmaAllocation brightAllocation = VK_NULL_HANDLE;
+	VkImageView brightImageView = VK_NULL_HANDLE;
+	VkImageLayout brightLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+	VkImage blurImageA = VK_NULL_HANDLE;
+	VmaAllocation blurAllocationA = VK_NULL_HANDLE;
+	VkImageView blurImageViewA = VK_NULL_HANDLE;
+	VkImageLayout blurLayoutA = VK_IMAGE_LAYOUT_UNDEFINED;
+
+	VkImage blurImageB = VK_NULL_HANDLE;
+	VmaAllocation blurAllocationB = VK_NULL_HANDLE;
+	VkImageView blurImageViewB = VK_NULL_HANDLE;
+	VkImageLayout blurLayoutB = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 
 class Application
-{	
+{
 	VkPipeline compositePipeline = VK_NULL_HANDLE;
 	VkShaderModule compositeVertShader = VK_NULL_HANDLE;
 	VkShaderModule compositeFragShader = VK_NULL_HANDLE;
@@ -41,6 +56,7 @@ class Application
 	VkDescriptorPool CompositeDescriptorPool = VK_NULL_HANDLE;
 	VkSampler hdrSampler = VK_NULL_HANDLE;
 	VkDescriptorSetLayout compositeDescriptorSetLayout = VK_NULL_HANDLE;
+
 	Camera camera;
 	constexpr static uint32_t VulkanVersion{ VK_API_VERSION_1_4 };
 	constexpr static uint32_t MaxFramesInFlight{ 2 };
@@ -124,6 +140,8 @@ class Application
 	bool createCompositeDescriptorSets();
 	bool createCompositePipelineLayout();
 	bool createCompositePipeline();
+	bool createBloomTargets(FrameResources& res);
+	void destroyBloomTargets();
 public:
 	bool initialize();
 	void shutdown();

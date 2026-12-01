@@ -128,6 +128,18 @@ void Application::shutdown()
 			fragShader = VK_NULL_HANDLE;
 		}
 
+		if (compositeVertShader != VK_NULL_HANDLE)
+		{
+			vkDestroyShaderModule(device, compositeVertShader, nullptr);
+			compositeVertShader = VK_NULL_HANDLE;
+		}
+
+		if (compositeFragShader != VK_NULL_HANDLE)
+		{	
+			vkDestroyShaderModule(device, compositeFragShader, nullptr);
+			compositeFragShader = VK_NULL_HANDLE;
+		}
+
 		// Swapchain resources.
 		destroySwapchain();
 
@@ -914,6 +926,9 @@ bool Application::createSwapchain(uint32_t width, uint32_t height)
 		if (!createHdrTarget(res)) {
 			return false;
 		}
+		if (!createBloomTargets(res)) {
+			return false;
+		}
 	}
 
 
@@ -923,6 +938,7 @@ bool Application::createSwapchain(uint32_t width, uint32_t height)
 void Application::destroySwapchain()
 {
 	destroyHdrTargets();
+	destroyBloomTargets();
 	for (VkImageView swapchainImgView : swapchainImageViews)
 	{
 		vkDestroyImageView(device, swapchainImgView, nullptr);
@@ -2082,4 +2098,196 @@ bool Application::createCompositePipeline()
 	}
 
 	return true;
+}
+
+bool Application::createBloomTargets(FrameResources& res) {
+	VkImageCreateInfo bloomImageInfo{
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R16G16B16A16_SFLOAT,
+		.extent = { swapchainWidth, swapchainHeight, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
+	};
+	VmaAllocationCreateInfo allocInfo{
+		.usage = VMA_MEMORY_USAGE_AUTO
+	};
+	VkResult result = vmaCreateImage(vmaAllocator, &bloomImageInfo, &allocInfo, &res.brightImage, &res.brightAllocation, nullptr);
+	if (result != VK_SUCCESS) {
+		showError("Failed to create bloom image: " + std::to_string(result));
+		return false;
+	}
+
+	VkImageViewCreateInfo imageViewInfo{
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = res.brightImage,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R16G16B16A16_SFLOAT,
+		.subresourceRange{
+			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+			.baseMipLevel = 0,
+			.levelCount = 1,
+			.baseArrayLayer = 0,
+			.layerCount = 1,
+		}
+	};
+
+	result = vkCreateImageView(
+		device,
+		&imageViewInfo,
+		nullptr,
+		&res.brightImageView
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create BrightImageView");
+
+		vmaDestroyImage(
+			vmaAllocator,
+			res.brightImage,
+			res.brightAllocation
+		);
+		res.brightImage = VK_NULL_HANDLE;
+		res.brightAllocation = VK_NULL_HANDLE;
+
+		return false;
+	}
+
+	VkResult result1 = vmaCreateImage(vmaAllocator, &bloomImageInfo, &allocInfo, &res.blurImageA, &res.blurAllocationA, nullptr);
+	if (result1 != VK_SUCCESS) {
+		showError("Failed to create Blur Image A:" + std::to_string(result1));
+		return false;
+	}
+
+	VkImageViewCreateInfo BlurAimageViewInfo{
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = res.blurImageA,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R16G16B16A16_SFLOAT,
+		.subresourceRange{
+			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+			.baseMipLevel = 0,
+			.levelCount = 1,
+			.baseArrayLayer = 0,
+			.layerCount = 1,
+		}
+	};
+	 
+	result = vkCreateImageView(
+		device,
+		&BlurAimageViewInfo,
+		nullptr,
+		&res.blurImageViewA
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create BlurImageViewA");
+
+		vmaDestroyImage(
+			vmaAllocator,
+			res.brightImage,
+			res.brightAllocation
+		);
+		res.brightImage = VK_NULL_HANDLE;
+		res.brightAllocation = VK_NULL_HANDLE;
+
+		return false;
+	}
+
+	VkResult result2 = vmaCreateImage(vmaAllocator, &bloomImageInfo, &allocInfo, &res.blurImageB, &res.blurAllocationB, nullptr);;
+	if (result2 != VK_SUCCESS) {
+		showError("Failed to create Blur Image B:" + std::to_string(result2));
+		return false;
+	}
+
+	VkImageViewCreateInfo BlurBimageViewInfo{
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = res.blurImageB,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R16G16B16A16_SFLOAT,
+		.subresourceRange{
+			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+			.baseMipLevel = 0,
+			.levelCount = 1,
+			.baseArrayLayer = 0,
+			.layerCount = 1,
+		}
+	};
+	result = vkCreateImageView(
+		device,
+		&BlurBimageViewInfo,
+		nullptr,
+		&res.blurImageViewB
+	);
+
+	if (result != VK_SUCCESS)
+	{
+		showError("Failed to create BrightImageViewB");
+
+		vmaDestroyImage(
+			vmaAllocator,
+			res.brightImage,
+			res.brightAllocation
+		);
+		res.brightImage = VK_NULL_HANDLE;
+		res.brightAllocation = VK_NULL_HANDLE;
+
+		return false;
+	}
+	return true;
+};
+
+void Application::destroyBloomTargets()
+{
+	for (FrameResources& res : frameResources)
+	{
+		if (res.brightImageView != VK_NULL_HANDLE)
+		{
+			vkDestroyImageView(device, res.brightImageView, nullptr);
+			res.brightImageView = VK_NULL_HANDLE;
+		}
+
+		if (res.blurImageViewA != VK_NULL_HANDLE)
+		{
+			vkDestroyImageView(device, res.blurImageViewA, nullptr);
+			res.blurImageViewA = VK_NULL_HANDLE;
+		}
+
+		if (res.blurImageViewB != VK_NULL_HANDLE)
+		{
+			vkDestroyImageView(device, res.blurImageViewB, nullptr);
+			res.blurImageViewB = VK_NULL_HANDLE;
+		}
+
+		if (res.brightImage != VK_NULL_HANDLE)
+		{
+			vmaDestroyImage(vmaAllocator, res.brightImage, res.brightAllocation);
+			res.brightImage = VK_NULL_HANDLE;
+			res.brightAllocation = VK_NULL_HANDLE;
+		}
+
+		if (res.blurImageA != VK_NULL_HANDLE)
+		{
+			vmaDestroyImage(vmaAllocator, res.blurImageA, res.blurAllocationA);
+			res.blurImageA = VK_NULL_HANDLE;
+			res.blurAllocationA = VK_NULL_HANDLE;
+		}
+
+		if (res.blurImageB != VK_NULL_HANDLE)
+		{
+			vmaDestroyImage(vmaAllocator, res.blurImageB, res.blurAllocationB);
+			res.blurImageB = VK_NULL_HANDLE;
+			res.blurAllocationB = VK_NULL_HANDLE;
+		}
+		res.brightLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		res.blurLayoutA = VK_IMAGE_LAYOUT_UNDEFINED;
+		res.blurLayoutB = VK_IMAGE_LAYOUT_UNDEFINED;
+	}
 }
