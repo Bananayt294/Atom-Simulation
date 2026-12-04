@@ -6,7 +6,6 @@
 #include <vulkan/vulkan.h>
 #include <vector>
 #include <array>
-#include <string>
 #include <shaderc/shaderc.hpp>
 #include "camera.h"
 
@@ -22,6 +21,8 @@ typedef struct VmaAllocation_T* VmaAllocation;
 
 struct FrameResources
 {
+	VkDescriptorSet horizontalBlurDescriptorSet = VK_NULL_HANDLE;
+	VkDescriptorSet verticalBlurDescriptorSet = VK_NULL_HANDLE;
 	VkDescriptorSet compositeDescriptorSet = VK_NULL_HANDLE;
 	VkCommandPool commandPool = nullptr;
 	VkCommandBuffer commandBuffer = nullptr;
@@ -49,6 +50,13 @@ struct FrameResources
 
 class Application
 {
+	VkPipeline blurPipeline = VK_NULL_HANDLE;
+	VkPipelineLayout blurPipelineLayout = VK_NULL_HANDLE;
+	VkShaderModule blurFragShader = VK_NULL_HANDLE;
+
+	VkPipeline brightPassPipeline = VK_NULL_HANDLE;
+	VkShaderModule brightPassFragShader = VK_NULL_HANDLE;
+
 	VkPipeline compositePipeline = VK_NULL_HANDLE;
 	VkShaderModule compositeVertShader = VK_NULL_HANDLE;
 	VkShaderModule compositeFragShader = VK_NULL_HANDLE;
@@ -141,7 +149,11 @@ class Application
 	bool createCompositePipelineLayout();
 	bool createCompositePipeline();
 	bool createBloomTargets(FrameResources& res);
+	bool createBrightPassPipeline();
 	void destroyBloomTargets();
+	bool createBlurPipelineLayout();
+	bool createBlurPipeline();
+	bool createBloomDescriptorSets();
 public:
 	bool initialize();
 	void shutdown();
