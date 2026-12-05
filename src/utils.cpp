@@ -2,10 +2,12 @@
 #include "application.h"
 #include <SDL3/SDL.h>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 
 void Application::showError(const std::string& errorMessage) const
 {
+	std::cerr << errorMessage << std::endl;
 	SDL_ShowSimpleMessageBox(
 		SDL_MESSAGEBOX_ERROR,
 		"Error",

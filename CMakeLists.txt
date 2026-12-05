@@ -6,6 +6,7 @@ project(VulkanLearning LANGUAGES CXX)
 find_package(SDL3 CONFIG REQUIRED)
 find_package(Vulkan REQUIRED COMPONENTS volk shaderc_combined)
 find_package(glm CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)
 
 add_executable(vulkanapp
     src/main.cpp
@@ -14,13 +15,13 @@ add_executable(vulkanapp
     src/utils.h
     src/utils.cpp
     src/camera.cpp
-    src/camera.h)
+    src/camera.h
+)
 
 target_compile_definitions(vulkanapp PRIVATE
     "ATOM_SHADER_DIR=\"${CMAKE_SOURCE_DIR}/src/shaders\""
 )
 
-# Enable C++26 working draft features with MSVC.
 if(MSVC)
     target_compile_options(vulkanapp PRIVATE /std:c++latest)
 else()
@@ -37,5 +38,5 @@ target_link_libraries(vulkanapp PRIVATE
     Vulkan::shaderc_combined
     SDL3::SDL3
     glm::glm
+    imgui::imgui
 )
-

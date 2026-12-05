@@ -12,11 +12,11 @@ In quantum mechanics, an electron is described by a wavefunction rather than a d
 
 This project visualizes that probability density as a three-dimensional electron cloud.
 
-The current implementation focuses on the **2p atomic orbital**, using a fragment shader to evaluate and render its spatial density along camera rays.
+The raymarcher supports both the spherical **1s atomic orbital** and the two-lobed **2p atomic orbital**. Dear ImGui provides runtime controls for switching between them and tuning their appearance.
 
 ## Controls
 
-The scene can be explored using the camera controls:
+Use the ImGui **Atom Simulation** panel to change the orbital type, orbital radius, density, and cloud tint. The scene can also be explored using the camera controls:
 
 | Input | Action |
 |---|---|
@@ -25,6 +25,8 @@ The scene can be explored using the camera controls:
 | S | Move backward |
 | D | Move right |
 | Mouse | Look around |
+| Tab | Toggle mouse capture |
+| Escape | Release mouse capture |
 
 ## Rendering Approach
 
@@ -50,6 +52,7 @@ This separation allows additional post-processing effects to be introduced witho
 | Vulkan 1.4 | Low-level graphics and GPU resource management |
 | GLSL 460 | GPU shaders |
 | SDL3 | Window creation and input handling |
+| Dear ImGui | Runtime orbital controls |
 | GLM | Vector and matrix mathematics |
 | Volk | Vulkan function loading |
 | Vulkan Memory Allocator (VMA) | GPU memory allocation |
@@ -79,24 +82,24 @@ The exact structure may evolve as the project develops.
 
 ## Current Development
 
-The current development focus is the 2p orbital raymarcher and its HDR rendering pipeline.
+The current development focus is the configurable orbital raymarcher and its HDR rendering pipeline.
 
 Implemented or developed components include:
 
 - Vulkan instance, physical device, and logical device initialization.
-- SDL3 window and surface integration.
-- Vulkan dynamic rendering.
+- SDL3 window and surface integration with Dear ImGui controls.
+- Vulkan dynamic rendering and ImGui overlay rendering.
 - Camera matrices and ray reconstruction.
-- GPU-based 2p orbital raymarching.
+- GPU-based 1s and 2p orbital raymarching.
+- Runtime orbital radius, density, and tint customization.
 - HDR image targets using floating-point color formats.
 - Per-frame resources and timeline semaphore synchronization.
 - Composite rendering pipeline and descriptor sets.
 
 ## Planned Features
 
-- **Additional Orbitals:** Support for 1s, 2p, 3p, 3d, and other atomic orbitals.
-- **Interactive GUI:** Integrate Dear ImGui to switch orbitals and modify their parameters at runtime.
-- **Bloom:** Implement bright-pass extraction and separable Gaussian blur.
+- **Additional Orbitals:** Support for 3p, 3d, and other atomic orbitals.
+- **Bloom:** Improve bright-pass extraction and separable Gaussian blur.
 - **Tone Mapping:** Improve HDR output and color reproduction.
 - **Quantum State Controls:** Experiment with orbital quantum numbers and different probability distributions.
 - **Visual Improvements:** Improve the appearance, clarity, and representation of orbital probability clouds.

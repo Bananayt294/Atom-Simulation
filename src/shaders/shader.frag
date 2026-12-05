@@ -23,6 +23,7 @@ layout(push_constant) uniform RaymarchData {
     vec4 cameraPosition;
 
     vec4 params;
+    vec4 appearance;
 } pc;
 
 
@@ -59,17 +60,21 @@ bool intersectSphere(
 
 float orbitalDensity(
     vec3 position,
-    float radialScale
+    float radialScale,
+    int orbitalType
 ) {
     float r = length(position);
+    float x = r / radialScale;
+
+    if (orbitalType == 0) {
+        return exp(-2.0 * x);
+    }
 
     if (r < EPSILON) {
         return 0.0;
     }
 
-    float x = r / radialScale;
     float cosTheta = position.y / r;
-
     float radialDensity = x * x * exp(-x);
     float angularDensity = cosTheta * cosTheta;
 
@@ -78,8 +83,13 @@ float orbitalDensity(
 
 vec3 orbitalDensityGradient(
     vec3 position,
-    float radialScale
+    float radialScale,
+    int orbitalType
 ) {
+    if (orbitalType == 0) {
+        return -position;
+    }
+
     float r = length(position);
 
     if (r < 0.00001) {
@@ -144,11 +154,14 @@ vec3 shadeCloudSample(
     vec3 position,
     float radialScale,
     float normalizedDensity,
-    vec3 rayDirection
+    vec3 rayDirection,
+    vec3 particleTint,
+    int orbitalType
 ) {
     vec3 gradient = orbitalDensityGradient(
         position,
-        radialScale
+        radialScale,
+        orbitalType
     );
 
     float gradientLength = length(gradient);
@@ -195,7 +208,7 @@ vec3 shadeCloudSample(
         0.025, 0.16, 0.4
     ) * rim * 0.45;
 
-    return color;
+    return color * particleTint;
 }
 
 vec4 rayMarch(
@@ -204,6 +217,9 @@ vec4 rayMarch(
 ) {
     float radialScale = max(pc.params.z, 0.0001);
     float densityStrength = max(pc.params.w, 0.0);
+    int orbitalType = int(pc.appearance.w + 0.5);
+    vec3 particleTint = pc.appearance.rgb;
+    float maximumDensity = orbitalType == 0 ? 1.0 : MAX_2P_DENSITY;
 
     float boundRadius =
         radialScale * BOUND_RADIUS_IN_SCALES;
@@ -237,11 +253,12 @@ vec4 rayMarch(
 
         float density = orbitalDensity(
             samplePosition,
-            radialScale
+            radialScale,
+            orbitalType
         );
 
         float normalizedDensity = clamp(
-            density / MAX_2P_DENSITY,
+            density / maximumDensity,
             0.0,
             1.0
         );
@@ -276,7 +293,9 @@ vec4 rayMarch(
                 samplePosition,
                 radialScale,
                 normalizedDensity,
-                rayDirection
+                rayDirection,
+                particleTint,
+                orbitalType
             );
 
             accumulatedColor +=
