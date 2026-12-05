@@ -1,22 +1,29 @@
 # AtomSimulation
 
-A real-time 3D atomic orbital visualization built from scratch using **C++ and Vulkan**.
+A real-time 3D atomic orbital visualization built from scratch using **C++ and Vulkan 1.4**.
 
-AtomSimulation explores the visualization of quantum-mechanical electron orbitals through GPU-based raymarching. Rather than representing electrons as tiny particles following fixed circular paths, the project focuses on rendering the spatial probability distributions described by quantum mechanics.
+AtomSimulation explores the visualization of quantum-mechanical electron orbitals through GPU-based volumetric raymarching. Instead of representing electrons as tiny particles following fixed circular paths, the project focuses on rendering the spatial probability distributions described by quantum mechanics.
 
-The goal is to build a real-time, interactive visualization while exploring modern graphics programming concepts, GPU rendering pipelines, and Vulkan.
+The goal is to build an interactive, real-time visualization while exploring modern graphics programming, GPU rendering pipelines, and low-level Vulkan development.
 
 ## Overview
 
-In quantum mechanics, an electron is described by a wavefunction rather than a definite classical trajectory. The square of the wavefunction's magnitude represents the probability density of finding an electron at a particular position.
+In quantum mechanics, an electron is described by a wavefunction rather than a definite classical trajectory. The squared magnitude of this wavefunction, |ψ|², represents the probability density of finding an electron at a particular position in space.
 
-This project visualizes that probability density as a three-dimensional electron cloud.
+AtomSimulation visualizes this probability density as a three-dimensional electron cloud.
 
-The raymarcher supports both the spherical **1s atomic orbital** and the two-lobed **2p atomic orbital**. Dear ImGui provides runtime controls for switching between them and tuning their appearance.
+The raymarching system supports different atomic orbitals, including:
+
+- **1s orbital:** A spherically symmetric probability distribution.
+- **2p orbital:** A two-lobed probability distribution with a nodal plane.
+
+Dear ImGui provides an interactive interface for switching between orbitals and adjusting visualization parameters at runtime.
 
 ## Controls
 
-Use the ImGui **Atom Simulation** panel to change the orbital type, orbital radius, density, and cloud tint. The scene can also be explored using the camera controls:
+The **Atom Simulation** ImGui panel provides runtime controls for orbital selection and appearance, including orbital radius, density, and cloud tint.
+
+The camera can also be used to explore the visualization in 3D.
 
 | Input | Action |
 |---|---|
@@ -30,34 +37,35 @@ Use the ImGui **Atom Simulation** panel to change the orbital type, orbital radi
 
 ## Rendering Approach
 
-The project uses a GPU-based raymarching approach.
+The project uses GPU-based volumetric raymarching rather than traditional mesh geometry to represent electron clouds.
 
-Instead of generating a traditional mesh for the electron cloud, the fragment shader evaluates the orbital's density function throughout 3D space.
+A fullscreen triangle is rendered, and the fragment shader reconstructs camera rays using camera matrices. These rays are then marched through a three-dimensional density field, where the orbital probability distribution is evaluated.
 
-The rendering process consists of:
+The rendering pipeline consists of:
 
-1. **Ray Generation:** A fullscreen triangle is rendered, and camera information is used to reconstruct rays through the scene.
-2. **Raymarching:** Rays are stepped through the orbital's 3D density field.
-3. **Density Evaluation:** The shader evaluates the probability density at sampled positions.
-4. **HDR Rendering:** The resulting image is rendered into an HDR color attachment using `VK_FORMAT_R16G16B16A16_SFLOAT`.
-5. **Compositing:** A separate fullscreen pass samples the HDR image and outputs it to the swapchain.
+1. **Ray Generation:** A fullscreen triangle is rendered, and camera information is used to reconstruct view rays.
+2. **Raymarching:** Rays are stepped through the orbital's three-dimensional density field.
+3. **Density Evaluation:** The fragment shader evaluates the orbital probability density at sampled positions.
+4. **HDR Rendering:** The resulting image is rendered to a floating-point HDR color attachment using `VK_FORMAT_R16G16B16A16_SFLOAT`.
+5. **Post-processing:** Separate fullscreen rendering passes process the HDR output before presenting the final image to the swapchain.
 
-This separation allows additional post-processing effects to be introduced without changing the orbital raymarching pass.
+This modular approach separates orbital rendering from post-processing, making it easier to introduce effects such as bloom and tone mapping.
 
 ## Technology Stack
 
 | Technology | Purpose |
 |---|---|
-| C++ | Core application and rendering logic |
+| C++26 | Application and rendering logic |
 | Vulkan 1.4 | Low-level graphics and GPU resource management |
-| GLSL 460 | GPU shaders |
+| GLSL 460 | GPU shader programming |
 | SDL3 | Window creation and input handling |
-| Dear ImGui | Runtime orbital controls |
+| Dear ImGui | Interactive runtime controls |
 | GLM | Vector and matrix mathematics |
 | Volk | Vulkan function loading |
 | Vulkan Memory Allocator (VMA) | GPU memory allocation |
 | shaderc | Runtime shader compilation |
 | CMake | Build system |
+| vcpkg | Dependency management |
 
 ## Project Structure
 
@@ -75,42 +83,48 @@ AtomSimulation/
 │   ├── composite.vert
 │   └── composite.frag
 ├── CMakeLists.txt
+├── vcpkg.json
 └── README.md
 ```
 
-The exact structure may evolve as the project develops.
+The project structure may evolve as development continues.
 
 ## Current Development
 
-The current development focus is the configurable orbital raymarcher and its HDR rendering pipeline.
+The primary focus is building a configurable orbital raymarcher and a modular HDR rendering pipeline.
 
-Implemented or developed components include:
+Implemented components include:
 
 - Vulkan instance, physical device, and logical device initialization.
-- SDL3 window and surface integration with Dear ImGui controls.
-- Vulkan dynamic rendering and ImGui overlay rendering.
-- Camera matrices and ray reconstruction.
-- GPU-based 1s and 2p orbital raymarching.
-- Runtime orbital radius, density, and tint customization.
-- HDR image targets using floating-point color formats.
-- Per-frame resources and timeline semaphore synchronization.
-- Composite rendering pipeline and descriptor sets.
+- SDL3 window and Vulkan surface integration.
+- Vulkan dynamic rendering.
+- Dear ImGui integration with Vulkan and SDL3.
+- Interactive ImGui interface for orbital selection and visualization parameters.
+- Camera movement, orientation, and matrix-based ray reconstruction.
+- GPU-based volumetric raymarching.
+- 1s and 2p orbital density evaluation.
+- HDR rendering targets using `VK_FORMAT_R16G16B16A16_SFLOAT`.
+- Per-frame rendering resources.
+- Synchronization using Vulkan synchronization2 and timeline semaphores.
+- Fullscreen compositing pipeline and descriptor sets.
+- Separate render targets for post-processing.
 
 ## Planned Features
 
-- **Additional Orbitals:** Support for 3p, 3d, and other atomic orbitals.
-- **Bloom:** Improve bright-pass extraction and separable Gaussian blur.
-- **Tone Mapping:** Improve HDR output and color reproduction.
+- **Additional Orbitals:** Extend support to 3p, 3d, and other orbital configurations.
+- **Bloom:** Implement bright-pass extraction and separable Gaussian blur.
+- **Tone Mapping:** Improve HDR output and final color reproduction.
 - **Quantum State Controls:** Experiment with orbital quantum numbers and different probability distributions.
-- **Visual Improvements:** Improve the appearance, clarity, and representation of orbital probability clouds.
+- **Visualization Controls:** Expand interactive controls for orbital parameters and cloud appearance.
+- **Visual Improvements:** Improve the appearance, clarity, and representation of probability distributions.
 
 ## Project Goals
 
 Beyond creating an atomic visualization, this project is an opportunity to explore:
 
 - Modern Vulkan graphics programming.
-- Explicit GPU memory and synchronization management.
-- Raymarching and volumetric rendering.
+- Explicit GPU memory management and synchronization.
+- Volumetric raymarching and rendering.
 - Shader-based mathematical models.
 - HDR rendering and post-processing.
 - The relationship between mathematical models and their visual representations.
@@ -121,4 +135,4 @@ The long-term goal is to create an interactive atomic visualization where differ
 
 **Status:** Work in progress.
 
-More features and rendering improvements are being developed.
+Built as an exploration of quantum mechanics, real-time rendering, and modern graphics programming.
