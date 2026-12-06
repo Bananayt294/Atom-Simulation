@@ -3,7 +3,6 @@
 
 layout(location = 0) out vec4 outFragColor;
 
-// Set to 1 to visualize ray/bounding-sphere intersection.
 const int DEBUG_MODE = 0;
 
 const int MARCH_STEPS = 96;
@@ -362,9 +361,7 @@ void main() {
         farWorld - nearWorld
     );
 
-
-    // Debug mode.
-    float radialScale = max(
+   float radialScale = max(
         pc.params.z,
         0.0001
     );
@@ -392,15 +389,11 @@ void main() {
         return;
     }
 
-
-    // Ray march the orbital.
     vec4 cloud = rayMarch(
         rayOrigin,
         rayDirection
     );
 
-
-    // Background.
     vec3 background = vec3(
         0.0015,
         0.003,

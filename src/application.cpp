@@ -395,7 +395,6 @@ void Application::run()
 
 		previousFrameTime = currentFrameTime;
 
-		// Avoid unusually large movement after a frame stall.
 		deltaTime = std::min(deltaTime, 0.1f);
 		while (SDL_PollEvent(&event)) {
 			ImGui_ImplSDL3_ProcessEvent(&event);
@@ -699,9 +698,7 @@ VkPhysicalDevice Application::findPhysicalDevice()
 	VkPhysicalDevice physicalDevice = nullptr;
 	if (physDeviceCount)
 	{
-		// if you have issues, you can always just hardcode a GPU index while learning
-		physicalDevice = physicalDevices[0]; // default to first GPU
-		// look through list and see if a dGPU exists
+		physicalDevice = physicalDevices[0];
 		for (auto &pDev : physicalDevices)
 		{
 			VkPhysicalDeviceProperties props{};
@@ -714,7 +711,6 @@ VkPhysicalDevice Application::findPhysicalDevice()
 		}
 	}
 
-	// ensure the desired swapchain format is supported
 	uint32_t formatCount = 0;
 	vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr);
 	std::vector<VkSurfaceFormatKHR> surfaceFormats(formatCount);
@@ -740,8 +736,6 @@ VkPhysicalDevice Application::findPhysicalDevice()
 
 bool Application::findGraphicsQueue()
 {
-	// eventually we'll have more complex queue lookup for presentation, etc
-	// grab all of the queue families
 	uint32_t queueFamCount = 0;
 	vkGetPhysicalDeviceQueueFamilyProperties2(physicalDevice, &queueFamCount, nullptr);
 	std::vector<VkQueueFamilyProperties2> queueFamProps(queueFamCount, { VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 });
@@ -749,12 +743,11 @@ bool Application::findGraphicsQueue()
 
 	for (int currentFamIdx = 0; currentFamIdx < queueFamProps.size(); currentFamIdx++)
 	{
-		// ensure it has presentation support
 		VkBool32 hasPresentSupport = false;
 		vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, currentFamIdx, surface, &hasPresentSupport);
 
 		const auto &props = queueFamProps[currentFamIdx];
-		// ensure this is a GRAPHICS queue with presentation support
+		
 		if (props.queueFamilyProperties.queueFlags & VK_QUEUE_GRAPHICS_BIT && hasPresentSupport)
 		{
 			gfxQueueFamIdx = currentFamIdx;
@@ -778,7 +771,7 @@ bool Application::createDevice(VkPhysicalDevice physicalDevice)
 		.pQueuePriorities = &queuePriority
 	};
 
-	// query suppoted features
+	// query supported features
 	VkPhysicalDeviceVulkan14Features supportedFeatures14{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, .pNext = nullptr };
 	VkPhysicalDeviceVulkan13Features supportedFeatures13{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &supportedFeatures14 };
 	VkPhysicalDeviceVulkan12Features supportedFeatures12{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &supportedFeatures13 };
@@ -793,7 +786,7 @@ bool Application::createDevice(VkPhysicalDevice physicalDevice)
 		return false;
 	}
 
-	// produce a separate features struct chain for device creation
+	
 	VkPhysicalDeviceVulkan14Features features14
 	{
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES,
@@ -935,9 +928,6 @@ void Application::destroyHdrTargets()
 
 bool Application::createHdrTarget(FrameResources& res)
 {
-	// ========================================================
-	// 1. DESCRIBE THE IMAGE
-	// ========================================================
 
 	VkImageCreateInfo imageInfo{};
 
@@ -963,19 +953,8 @@ bool Application::createHdrTarget(FrameResources& res)
 	imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-
-	// ========================================================
-	// 2. DESCRIBE MEMORY ALLOCATION
-	// ========================================================
-
 	VmaAllocationCreateInfo allocInfo{};
-
 	allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-
-
-	// ========================================================
-	// 3. CREATE IMAGE AND ALLOCATE MEMORY
-	// ========================================================
 
 	VkResult result = vmaCreateImage(
 		vmaAllocator,
@@ -993,32 +972,20 @@ bool Application::createHdrTarget(FrameResources& res)
 	}
 
 
-	// ========================================================
-	// 4. CREATE IMAGE VIEW
-	// ========================================================
-
 	VkImageViewCreateInfo imageViewInfo{};
 
-	imageViewInfo.sType =
-		VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-
+	imageViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	imageViewInfo.image = res.hdrImage;
 	imageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
 	imageViewInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
-	imageViewInfo.subresourceRange.aspectMask =
-		VK_IMAGE_ASPECT_COLOR_BIT;
+	imageViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 
 	imageViewInfo.subresourceRange.baseMipLevel = 0;
 	imageViewInfo.subresourceRange.levelCount = 1;
 
 	imageViewInfo.subresourceRange.baseArrayLayer = 0;
 	imageViewInfo.subresourceRange.layerCount = 1;
-
-
-	// ========================================================
-	// 5. CREATE IMAGE VIEW HANDLE
-	// ========================================================
 
 	result = vkCreateImageView(
 		device,
